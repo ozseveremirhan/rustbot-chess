@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustBot</title>
+<meta name="claude:search" content="Play chess against RustBot, a chess engine written in Rust that runs entirely in your browser. Click or drag pieces on a 2D wooden-toned board; the bot replies after thinking. A chess game versus the computer, like playing an engine on a chess website.">
+<meta name="description" content="Play chess against RustBot, a Rust chess engine running in your browser.">
+<style>@media(max-width:700px){body{flex-direction:column}#board{--size:min(calc(100vw - 32px),70vh)!important}}</style>
+<style>
+  :root {
+    --light: #eed8b6; --dark: #b48764;
+    --bg: #1f1d1b; --panel: #2a2724; --text: #ece6dc; --muted: #9c958a; --accent: #8fb85a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; gap: 20px; padding: 16px; }
+
+  /* Board size: as big as fits, leaving room for the side panel */
+  #board { --size: min(calc(100vh - 32px), calc(100vw - 320px)); width: var(--size); height: var(--size);
+    display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+    border-radius: 6px; overflow: hidden; box-shadow: 0 10px 40px rgba(0,0,0,0.45);
+    container-type: size; user-select: none; touch-action: none; flex: none; }
+  @media (max-width: 760px), (max-aspect-ratio: 1/1) {
+    body { flex-direction: column; justify-content: flex-start; }
+    #board { --size: min(calc(100vw - 24px), calc(100vh - 230px)); }
+    #side { width: var(--size, 100%); max-width: calc(100vw - 24px); }
+  }
+
+  .sq { position: relative; display: flex; align-items: center; justify-content: center; }
+  .sq.l { background: var(--light); }
+  .sq.d { background: var(--dark); }
+  .sq.last::before, .sq.sel::before, .sq.check::before { content: ""; position: absolute; inset: 0; }
+  .sq.last::before { background: rgba(205, 210, 60, 0.42); }
+  .sq.sel::before { background: rgba(20, 110, 60, 0.5); }
+  .sq.check::before { background: radial-gradient(circle, rgba(255,0,0,0.9) 0%, rgba(230,0,0,0.5) 35%, rgba(170,0,0,0) 72%); }
+  .sq.dot::after { content: ""; position: absolute; width: 30%; height: 30%; border-radius: 50%;
+    background: rgba(20, 85, 30, 0.45); pointer-events: none; }
+  .sq.ring::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(transparent 0%, transparent 78%, rgba(20, 85, 30, 0.45) 79%); pointer-events: none; }
+  .coord { position: absolute; font-size: 2.1cqw; font-weight: 700; pointer-events: none; }
+  .coord.rank { top: 3%; left: 5%; }
+  .coord.file { bottom: 2%; right: 6%; }
+  .sq.l .coord { color: var(--dark); }
+  .sq.d .coord { color: var(--light); }
+
+  .pc { position: relative; z-index: 1; font-size: 10.4cqw; line-height: 1; cursor: grab;
+    font-family: "Segoe UI Symbol", "DejaVu Sans", "Noto Sans Symbols 2", serif; will-change: transform; }
+  .pc.w { color: #fbfaf7; text-shadow: 0 0 1px #222, 1px 1px 0 #222, -1px -1px 0 #222, 1px -1px 0 #222, -1px 1px 0 #222, 0 3px 4px rgba(0,0,0,0.35); }
+  .pc.b { color: #1d1b1a; text-shadow: 0 0 1px #000, 0 2px 3px rgba(0,0,0,0.35); }
+  .pc.dragging { z-index: 10; cursor: grabbing; pointer-events: none; transition: none !important; }
+  .pc.moving { transition: transform 0.16s ease-out; }
+
+  #side { width: 280px; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--panel); border-radius: 8px; padding: 12px 14px; }
+  h1 { margin: 0; font-size: 18px; }
+  .sub { color: var(--muted); font-size: 12px; }
+  #status { font-size: 15px; font-weight: 600; min-height: 21px; }
+  #status.thinking::after { content: ""; display: inline-block; width: 9px; height: 9px; margin-left: 8px;
+    border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .row { display: flex; gap: 8px; }
+  button, select { flex: 1; background: #3a3632; color: var(--text); border: 0; border-radius: 6px;
+    padding: 9px 10px; font: inherit; cursor: pointer; }
+  button:hover, select:hover { background: #47423d; }
+  label { color: var(--muted); font-size: 12px; }
+  #moves { max-height: 260px; overflow-y: auto; font: 13px/1.75 ui-monospace, Consolas, monospace;
+    display: grid; grid-template-columns: 30px 1fr 1fr; align-content: start; }
+  #moves .n { color: var(--muted); }
+  @media (max-width: 760px), (max-aspect-ratio: 1/1) { #moves { max-height: 90px; } }
+</style>
+</head>
+<body>
+<div id="board"></div>
+
+<div id="side">
+  <div class="card">
+    <h1>RustBot</h1>
+    <div class="sub">Rust engine running in your browser</div>
+  </div>
+  <div class="card"><div id="status">Loading engine…</div></div>
+  <div class="row">
+    <button id="newWhite">New game as White</button>
+    <button id="newBlack">as Black</button>
+  </div>
+  <div class="row">
+    <label for="strength" style="align-self:center;flex:none">Bot time</label>
+    <select id="strength">
+      <option value="300">0.3 s (easier)</option>
+      <option value="1000" selected>1 s</option>
+      <option value="2000">2 s</option>
+      <option value="5000">5 s (strongest)</option>
+    </select>
+  </div>
+  <div class="card"><div id="moves"></div></div>
+</div>
+
+<script>
+const FILES = 'abcdefgh';
+const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const movesEl = document.getElementById('moves');
+const strengthEl = document.getElementById('strength');
+
+// ---------------------------------------------------------------- engine (web worker)
+const worker = new Worker('./worker.js');
+const waiting = [];
+let onReady;
+const ready = new Promise((r) => (onReady = r));
+worker.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'ready') return onReady();
+  if (m.type === 'error') return setStatus('Engine failed to load: ' + m.message);
+  const resolve = waiting.shift();
+  if (resolve) resolve(m);
+};
+const request = (msg) => new Promise((r) => { waiting.push(r); worker.postMessage(msg); });
+
+// ---------------------------------------------------------------- state
+let state = null, human = 'w', busy = true, selected = null, history = [], lastMove = null, gameId = 0;
+const squares = {}; // square name -> element
+
+const turn = () => state.fen.split(' ')[1];
+const over = () => state.status !== 'ongoing';
+const canAct = () => state && !busy && !over() && turn() === human;
+
+function parseFen(fen) {
+  const map = {};
+  fen.split(' ')[0].split('/').forEach((row, i) => {
+    let f = 0;
+    for (const ch of row) {
+      if (ch >= '1' && ch <= '8') f += +ch;
+      else map[FILES[f++] + (8 - i)] = ch;
+    }
+  });
+  return map;
+}
+
+function setStatus(text, thinking = false) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('thinking', thinking);
+}
+
+// ---------------------------------------------------------------- drawing
+function buildBoard() {
+  boardEl.innerHTML = '';
+  const ranks = human === 'w' ? [8, 7, 6, 5, 4, 3, 2, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
+  const files = human === 'w' ? [...FILES] : [...FILES].reverse();
+  for (const r of ranks) {
+    for (const f of files) {
+      const sq = f + r;
+      const el = document.createElement('div');
+      el.className = 'sq ' + ((FILES.indexOf(f) + r) % 2 ? 'd' : 'l');
+      el.dataset.sq = sq;
+      if (f === files[0]) el.insertAdjacentHTML('beforeend', `<span class="coord rank">${r}</span>`);
+      if (r === ranks[7]) el.insertAdjacentHTML('beforeend', `<span class="coord file">${f}</span>`);
+      boardEl.appendChild(el);
+      squares[sq] = el;
+    }
+  }
+}
+
+function render() {
+  const pos = parseFen(state.fen);
+  const targets = selected ? state.legal.filter((m) => m.startsWith(selected)).map((m) => m.slice(2, 4)) : [];
+  const kingInCheck = state.inCheck ? Object.keys(pos).find((s) => pos[s] === (turn() === 'w' ? 'K' : 'k')) : null;
+  for (const sq in squares) {
+    const el = squares[sq];
+    const ch = pos[sq];
+    let pc = el.querySelector('.pc');
+    if (ch) {
+      if (!pc) { pc = document.createElement('span'); el.appendChild(pc); }
+      pc.className = 'pc ' + (ch === ch.toUpperCase() ? 'w' : 'b');
+      pc.textContent = GLYPH[ch.toLowerCase()] + '\uFE0E';
+      pc.style.transform = '';
+    } else if (pc) {
+      pc.remove();
+    }
+    el.classList.toggle('sel', sq === selected);
+    el.classList.toggle('last', !!lastMove && (sq === lastMove[0] || sq === lastMove[1]));
+    el.classList.toggle('check', sq === kingInCheck);
+    el.classList.toggle('dot', targets.includes(sq) && !ch);
+    el.classList.toggle('ring', targets.includes(sq) && !!ch);
+  }
+}
+
+/** Slide pieces from where they were to where they are now (cheap CSS transform). */
+function slide(fromSq, toSq) {
+  const pc = squares[toSq].querySelector('.pc');
+  if (!pc) return;
+  const a = squares[fromSq].getBoundingClientRect();
+  const b = squares[toSq].getBoundingClientRect();
+  pc.classList.remove('moving');
+  pc.style.transform = `translate(${a.left - b.left}px, ${a.top - b.top}px)`;
+  pc.getBoundingClientRect(); // apply the start position before transitioning
+  pc.classList.add('moving');
+  pc.style.transform = '';
+  pc.addEventListener('transitionend', () => pc.classList.remove('moving'), { once: true });
+}
+
+function showMove(uci, animate) {
+  const from = uci.slice(0, 2), to = uci.slice(2, 4);
+  const wasKing = parseFen(state.fen)[to]?.toLowerCase() === 'k';
+  lastMove = [from, to];
+  render();
+  if (!animate) return;
+  slide(from, to);
+  if (wasKing && Math.abs(FILES.indexOf(from[0]) - FILES.indexOf(to[0])) === 2) {
+    const r = from[1];
+    to[0] === 'g' ? slide('h' + r, 'f' + r) : slide('a' + r, 'd' + r);
+  }
+}
+
+function renderMoves() {
+  let html = '';
+  for (let i = 0; i < history.length; i += 2) {
+    html += `<span class="n">${i / 2 + 1}.</span><span>${history[i]}</span><span>${history[i + 1] || ''}</span>`;
+  }
+  movesEl.innerHTML = html;
+  movesEl.scrollTop = movesEl.scrollHeight;
+}
+
+// ---------------------------------------------------------------- game flow
+function afterMove() {
+  renderMoves();
+  if (over()) {
+    const text = state.status === 'checkmate'
+      ? (turn() === human ? 'Checkmate. RustBot wins.' : 'Checkmate. You win!')
+      : 'Draw (' + { stalemate: 'stalemate', repetition: 'repetition', material: 'insufficient material' }[state.status] + ')';
+    return setStatus(text);
+  }
+  if (turn() === human) setStatus(state.inCheck ? 'Your move. Check!' : 'Your move');
+  else botMove();
+}
+
+async function botMove() {
+  const id = gameId;
+  busy = true;
+  setStatus('RustBot is thinking', true);
+  const reply = await request({ type: 'think', ms: +strengthEl.value });
+  if (id !== gameId) return;
+  state = reply.state;
+  history.push(reply.uci);
+  showMove(reply.uci, true);
+  busy = false;
+  afterMove();
+}
+
+async function playMove(from, to, animate) {
+  const options = state.legal.filter((m) => m.startsWith(from + to));
+  if (!options.length) return;
+  const uci = options.find((m) => m.endsWith('q')) || options[0]; // promotions: queen
+  const id = gameId;
+  busy = true;
+  selected = null;
+  const reply = await request({ type: 'move', uci });
+  if (id !== gameId || !reply.ok) { busy = false; return; }
+  state = reply.state;
+  history.push(uci);
+  showMove(uci, animate);
+  busy = false;
+  afterMove();
+}
+
+async function newGame(color) {
+  const id = ++gameId;
+  busy = true;
+  human = color;
+  selected = null;
+  lastMove = null;
+  history = [];
+  const reply = await request({ type: 'reset' });
+  if (id !== gameId) return;
+  state = reply.state;
+  buildBoard();
+  render();
+  renderMoves();
+  busy = false;
+  afterMove();
+}
+
+// ---------------------------------------------------------------- input: click or drag
+const isMine = (sq) => {
+  const ch = parseFen(state.fen)[sq];
+  return ch && (ch === ch.toUpperCase()) === (human === 'w');
+};
+const isLegal = (from, to) => state.legal.some((m) => m.startsWith(from + to));
+const squareAt = (x, y) => document.elementFromPoint(x, y)?.closest('.sq')?.dataset.sq;
+
+let drag = null;
+
+boardEl.addEventListener('pointerdown', (e) => {
+  if (!canAct() || e.button !== 0) return;
+  const sq = e.target.closest('.sq')?.dataset.sq;
+  if (!sq) return;
+  if (selected && isLegal(selected, sq)) return playMove(selected, sq, true);
+  if (isMine(sq)) {
+    const wasSelected = selected === sq;
+    selected = sq;
+    render();
+    const pc = squares[sq].querySelector('.pc');
+    drag = { sq, pc, x: e.clientX, y: e.clientY, moved: false, wasSelected };
+    boardEl.setPointerCapture(e.pointerId);
+  } else {
+    selected = null;
+    render();
+  }
+});
+
+boardEl.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true;
+  drag.pc.classList.add('dragging');
+  drag.pc.style.transform = `translate(${dx}px, ${dy}px) scale(1.1)`;
+});
+
+boardEl.addEventListener('pointerup', (e) => {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  d.pc.classList.remove('dragging');
+  d.pc.style.transform = '';
+  if (d.moved) {
+    const target = squareAt(e.clientX, e.clientY);
+    if (target && target !== d.sq && isLegal(d.sq, target)) playMove(d.sq, target, false);
+  } else if (d.wasSelected) {
+    selected = null;
+    render();
+  }
+});
+
+boardEl.addEventListener('pointercancel', () => {
+  if (drag) { drag.pc.classList.remove('dragging'); drag.pc.style.transform = ''; drag = null; }
+});
+
+document.getElementById('newWhite').onclick = () => newGame('w');
+document.getElementById('newBlack').onclick = () => newGame('b');
+
+ready.then(() => newGame('w'));
+</script>
+</body>
+</html>
